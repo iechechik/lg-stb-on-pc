@@ -65,6 +65,111 @@ def _save(state):
         pass
 
 
+BASELINE = "/run/stb/tabs-baseline.json"
+
+# Список вкладок с устойчивыми номерами: id браузера не меняется, пока жива
+# вкладка, поэтому по нему можно понять, была вкладка на сетке или появилась
+# после ухода с неё.
+LIST_TABS = ("(() => Array.from(gBrowser.tabs).map(t => {"
+             "const b = t.linkedBrowser || {};const bc = b.browsingContext || null;"
+             "return {id: bc ? bc.id : null,"
+             " url: (b.currentURI ? b.currentURI.spec : ''),"
+             " selected: !!t.selected};}))()")
+
+CLOSE_TABS = ("(() => {const ids = %s; let n = 0;"
+              "Array.from(gBrowser.tabs).forEach(t => {"
+              "const b = t.linkedBrowser || {};const bc = b.browsingContext || null;"
+              "if (bc && ids.indexOf(bc.id) >= 0) { gBrowser.removeTab(t, {animate: false}); n++; }});"
+              "return n;})()")
+
+
+def _load_baseline():
+    try:
+        with open(BASELINE, encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_baseline(tabs):
+    """Запомнить вкладки, которые сейчас есть: они переживут Home."""
+    ids, urls = [], []
+    for tab in tabs or []:
+        url = tab.get("url") or ""
+        if not url or "about:" in url:
+            continue
+        if tab.get("id") is not None:
+            ids.append(tab["id"])
+        urls.append(url)
+    data = {"ids": ids, "urls": urls, "at": time.time()}
+    try:
+        os.makedirs(os.path.dirname(BASELINE), exist_ok=True)
+        with open(BASELINE, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+    except OSError:
+        pass
+    return data
+
+
+def snapshot_tabs(conn=None):
+    """Отметка «что было на сетке». Ставится при каждом уходе на сетку."""
+    try:
+        if conn is None:
+            with connect() as fresh:
+                return snapshot_tabs(fresh)
+        conn.chrome()
+        return _save_baseline(conn.js(LIST_TABS) or [])
+    except (OSError, stbmarionette.MarionetteError):
+        return {}
+
+
+def close_new_tabs(conn=None):
+    """Закрыть вкладку, на которой стоим, и всё, что появилось после ухода с сетки.
+
+    Правило простое: Home — «закончил», значит текущая вкладка закрывается
+    всегда (кроме сетки), а вместе с ней — всё, чего не было в отметке сетки.
+    Без отметки закрывается только текущая. Возвращает число закрытых.
+    """
+    base = _load_baseline()
+    known_ids = set(base.get("ids") or [])
+    known_urls = set(base.get("urls") or [])
+    try:
+        if conn is None:
+            with connect() as fresh:
+                return close_new_tabs(fresh)
+        conn.chrome()
+        tabs = conn.js(LIST_TABS) or []
+        doomed = []
+        for tab in tabs:
+            url = tab.get("url") or ""
+            tab_id = tab.get("id")
+            if tab_id is None or not url or GRID in url:
+                continue
+            if tab.get("selected"):
+                doomed.append(tab_id)          # на этой вкладке стояли — закрываем
+                continue
+            if not base:
+                continue                        # отметки нет: чужие не трогаем
+            if tab_id in known_ids or url in known_urls:
+                continue                        # была на сетке — остаётся
+            doomed.append(tab_id)
+        if not doomed:
+            stbcommon.log_to("keys", "home: закрывать нечего")
+            return 0
+        closed = conn.js(CLOSE_TABS % json.dumps(doomed)) or 0
+        stbcommon.log_to("keys", "home → закрыл вкладок: %d" % closed)
+        return closed
+    except (OSError, stbmarionette.MarionetteError) as exc:
+        stbcommon.log_to("keys", "home: вкладки не закрылись (%r)" % (exc,))
+        return 0
+    finally:
+        try:
+            os.remove(BASELINE)
+        except OSError:
+            pass
+
+
 def activate_grid(conn=None):
     """Сделать активной вкладку сетки, ничего не переписывая.
 
@@ -293,6 +398,69 @@ def reap(minutes):
             return closed
     except (OSError, stbmarionette.MarionetteError):
         return 0
+
+
+SELECT_TAB = ("(() => {const id = %s; let hit = false;"
+              "Array.from(gBrowser.tabs).forEach(t => {"
+              "const bc = (t.linkedBrowser || {}).browsingContext || null;"
+              "if (bc && bc.id === id) { gBrowser.selectedTab = t; hit = true; }});"
+              "return hit;})()")
+
+# addTab в нынешнем Firefox требует triggeringPrincipal — без него бросает
+# «Required argument triggeringPrincipal missing», и плитка молча не открывается.
+OPEN_TAB = ("(() => {gBrowser.addTab(%s, {inBackground: false,"
+            " triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()});"
+            " return true;})()")
+
+
+def app_key(url):
+    """Адрес плитки без хвостового слэша."""
+    return (url or "").strip().rstrip("/")
+
+
+def same_app(tab_url, want):
+    """Относится ли адрес вкладки к той же плите, что и адрес плитки.
+
+    Сравниваем по началу: плитка «…/series» должна попадать на открытую
+    страницу сериала «…/series/war-2026/131», а youtube.com — на вкладку с
+    играющим видео, а не на пустую главную.
+    """
+    tab, want = app_key(tab_url), app_key(want)
+    if not tab or not want:
+        return False
+    if tab == want:
+        return True
+    return tab.startswith(want + "/") or tab.startswith(want + "?")
+
+
+def open_or_focus(url, conn=None):
+    """Открыть плитку: есть такая вкладка — переключиться, нет — открыть новую.
+
+    Возвращает "existing", "new" или пустую строку при сбое. Нужно, чтобы не
+    копились вкладки-двойники: иначе старая играет звук в фоне, а новая
+    показывает пустую главную.
+    """
+    want = app_key(url)
+    if not want:
+        return ""
+    try:
+        if conn is None:
+            with connect() as fresh:
+                return open_or_focus(url, fresh)
+        conn.chrome()
+        tabs = conn.js(LIST_TABS) or []
+        for tab in reversed(tabs):          # свежие вкладки в конце списка
+            if tab.get("id") is None or not same_app(tab.get("url"), want):
+                continue
+            if tab.get("selected"):
+                return "existing"
+            if conn.js(SELECT_TAB % json.dumps(tab["id"])):
+                return "existing"
+        conn.js(OPEN_TAB % json.dumps(url))
+        return "new"
+    except (OSError, stbmarionette.MarionetteError) as exc:
+        stbcommon.log_to("keys", "плитка не открылась (%r)" % (exc,))
+        return ""
 
 
 def fill_login(user, password):

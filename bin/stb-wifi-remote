@@ -248,8 +248,8 @@ def screensaver_present():
 
 
 async def close_screensaver():
-    """Снять заставку: возвращаем яркость и панель, отметки убираются."""
-    await arun(["/opt/stb/bin/stb", "screensaver", "close"])
+    """Снять заставку. True — снятие подтвердилось."""
+    return await arun(["/opt/stb/bin/stb", "screensaver", "close"])
 
 
 async def do_action(name):
@@ -542,9 +542,14 @@ async def handle(reader, writer):
         # телевизора. В режиме ТВ наши кнопки уходят в ТВ, и без этого
         # перехвата простой нашего X даже не изменился бы.
         if screensaver_present():
-            await close_screensaver()
-            w("    заставка снята — жест не передаю")
-            continue
+            # Жест съедаем только если заставка действительно снялась. Иначе
+            # передаём кнопку дальше: пусть человек получит хоть какое-то
+            # действие, а не мёртвый пульт (29.11.2026 так встали громкость и
+            # питание — отметка осталась, и каждое нажатие съедалось заново).
+            if await close_screensaver():
+                w("    заставка снята — жест не передаю")
+                continue
+            w("    заставка не снялась — жест передаю дальше")
 
         # ---- события указателя
         if text.startswith("type:move"):

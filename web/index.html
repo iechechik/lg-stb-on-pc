@@ -115,7 +115,17 @@ fetch('/api/buttons').then(r => r.json()).then(list => {
     a.href = b.type === 'url' ? b.target : '#';
     // Ссылка открывается в новой вкладке: сетка остаётся первой вкладкой,
     // к ней возвращаются кликом по вкладке или кнопкой Home.
-    if (b.type === 'url') { a.target = '_blank'; a.rel = 'noopener'; }
+    if (b.type === 'url') {
+      a.target = '_blank';
+      a.rel = 'noopener';
+      // Вкладку открывает служба: если такая уже есть, она просто переключится
+      // на неё. Иначе плодятся двойники — старая играет звук в фоне, новая
+      // показывает пустую главную.
+      a.addEventListener('click', ev => {
+        ev.preventDefault();
+        fetch('/open?url=' + encodeURIComponent(b.target), {keepalive: true}).catch(() => {});
+      });
+    }
     const ico = b.img
       ? '<img src="' + b.img + '" alt="">'
       : '<span class="emoji">' + (b.icon || '▶') + '</span>';

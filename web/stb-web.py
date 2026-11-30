@@ -2,6 +2,7 @@
 import sys
 sys.path.insert(0, "/opt/stb/lib")
 import stbconf  # noqa: E402
+import stbtabs  # noqa: E402
 _stbconf = stbconf
 STB_HOME = _stbconf.get("STB_HOME", "/home/stbuser")
 STB_USER = _stbconf.get("STB_USER", "stbuser")
@@ -312,12 +313,34 @@ class Handler(BaseHTTPRequestHandler):
         elif path in ("/window/fullscreen", "/window/windowed"):
             self._window_mode(path.endswith("fullscreen"))
 
+        elif path == "/open":
+            query = parse_qs(urlparse(self.path).query)
+            self._open((query.get("url") or [""])[0])
         elif path.startswith("/run/"):
             self._run(path[len("/run/"):].strip("/"))
         elif path.startswith("/icons/"):
             self._static(path.lstrip("/"))
         else:
             self._json(404, {"ok": False, "msg": "not found"})
+
+    def _open(self, url):
+        """Открыть плитку: готовую вкладку переключить, иначе открыть новую.
+
+        Разрешены только адреса из списка плиток: страница может попросить
+        открыть что угодно, а служба — нет.
+        """
+        key = stbtabs.app_key(url)
+        allowed = [stbtabs.app_key(b.get("target") or "") for b in load_buttons()
+                   if b.get("type") == "url"]
+        if not key or not any(a and (key == a or key.startswith(a + "/"))
+                              for a in allowed):
+            self._json(403, {"ok": False, "msg": "этот адрес не из плиток"})
+            return
+        how = stbtabs.open_or_focus(url.strip())
+        if not how:
+            self._json(500, {"ok": False, "msg": "браузер не ответил"})
+            return
+        self._json(200, {"ok": True, "how": how})
 
     def _static(self, rel):
         icons = os.path.realpath(os.path.join(BASE, "icons"))

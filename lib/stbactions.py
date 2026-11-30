@@ -20,7 +20,7 @@ import stbtabs  # noqa: E402
 from stbdesktop import BROWSER_WINDOW, window_mode  # noqa: E402
 from stbcommon import STB_USER  # noqa: E402
 from stbtvcmd import TV_INPUT  # noqa: E402
-from stbtvcmd import awake  # noqa: E402
+from stbtvcmd import tv_state  # noqa: E402
 from stbdesktop import cmd_hide  # noqa: E402
 from stbscreensaver import close_splash_now  # noqa: E402
 from stbtvcmd import cmd_tv  # noqa: E402
@@ -59,9 +59,12 @@ def debounce(name, seconds):
 def key_power():
     if not debounce("power", 2):
         return 0
-    if not tv_alive():
-        # Телевизора нет в сети — он выключен. Демон не спрашиваем: попытка
-        # соединения с уснувшим телевизором занимает до 5 с.
+    # Спрашиваем демон: он знает состояние и сам подключается. Проба порта
+    # решала это раньше и врала на занятом телевизоре — вместо выключения
+    # уходил WoL (29.11.2026, кнопка питания «не работала»).
+    state = tv_state()
+    on = (state or {}).get("power") == "Active"
+    if not state and not tv_alive():
         key_log("power: телевизора нет в сети — будим сразу")
         mark_set("/run/stb/waking")
         subprocess.Popen([stbcommon.SELF, "tv", "wake", "40"],
@@ -71,7 +74,7 @@ def key_power():
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              encoding="utf-8")
         return 0
-    if awake():
+    if on:
         key_log("power → ТВ off")
         subprocess.Popen([stbcommon.SELF, "tv", "off"],
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, encoding="utf-8")
@@ -194,6 +197,9 @@ def key_home():
         finish_all()
     else:
         finish_app()
+        # Home — «закончил»: закрываем вкладку и всё, что появилось после ухода
+        # с сетки. Отметку ставит to_grid; без неё закроется только активная.
+        stbtabs.close_new_tabs()
         to_grid()          # после «закончил» показываем сетку и ставим курсор на плитку
 
     mode_set("nuc")
@@ -343,6 +349,9 @@ def cmd_key(argv):
         # На сетке выбор двигают стрелки — жмём выбранную плитку.
         if is_grid(window_title()):
             key_log("%s → запуск выбранной плитки" % act)
+            # Уходим с сетки: запоминаем, что было открыто, чтобы Home закрыл
+            # только то, что появится после (сонарр и прочее останутся).
+            stbtabs.snapshot_tabs()
             xdo("key", "--clearmodifiers", "Return")
             return 0
         # В чужой странице раскладка такая: PLAY — Tab (из логина в пароль и

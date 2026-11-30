@@ -32,6 +32,24 @@ def quiet_ms(now, alive_at, blind_since):
     return int((now - alive_at) * 1000)
 
 
+def watching_now():
+    """Идёт ли воспроизведение прямо сейчас.
+
+    Нужно гашению: в 4К картинка фильма выводится аппаратным слоем и в снимок
+    не попадает — кадр приходит чёрный, и сторож принимал фильм за тишину
+    (29.11.2026 гасил телевизор посреди просмотра). Спрашиваем окно плеера и
+    сессию на сервере, а не цвет кадра.
+    """
+    try:
+        import stb4k
+        if stb4k.player_active():
+            return True
+        height, paused, _fps, _width = stb4k.playing()
+        return bool(height) and not paused
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def mark_age(path):
     """Возраст отметки в секундах; None, если отметки нет."""
     try:
@@ -40,31 +58,31 @@ def mark_age(path):
         return None
 
 def close_splash_now():
-    """Снять заставку: вернуть яркость и панель. False — что-то не вернулось.
+    """Снять заставку: вернуть панель и яркость. True — вернулось всё.
 
-    Отметки снимаются только после удачного возврата: иначе система считает
-    экран живым, хотя он остался погашенным.
+    Отметки снимаются **в любом случае**, даже если возврат не подтвердился.
+    Отметка — указание сторожу, а не замок для пульта: 29.11.2026 неудачный
+    возврат оставлял её, пульт считал экран погашенным и не передавал ни одну
+    кнопку — «умерли» громкость и питание, лечилось только перезапуском.
+    Неудача пишется в журнал, повтор делает сторож на следующем проходе.
     """
     runtime = user_env()["XDG_RUNTIME_DIR"]
-    blanked_mark = os.path.join(runtime, "stb-tv-blanked")
-    screen_mark = os.path.join(runtime, "stb-screenblank")
+    blanked = os.path.join(runtime, "stb-tv-blanked")
+    dimmed = os.path.join(runtime, "stb-screenblank")
     ok = True
-    if os.path.exists(blanked_mark):
-        # Панель гасили мы сами — её и возвращаем.
+    if os.path.exists(blanked):
         if tv_screen(True):
             log_to("system", "возвращаю панель телевизора", echo=True)
-            mark_clear(blanked_mark)
         else:
             ok = False
-            log_to("system", "панель не включилась — попробую ещё", echo=True)
-    if os.path.exists(screen_mark):
-        if screen_dim(False):
-            mark_clear(screen_mark)
-        else:
+            log_to("system", "панель не включилась — повторю сторожем", echo=True)
+    if os.path.exists(dimmed):
+        if not screen_dim(False):
             ok = False
-            log_to("system", "яркость не вернулась — попробую ещё", echo=True)
-    mark_clear(os.path.join(runtime, "stb-tv-slept"))
+            log_to("system", "яркость не вернулась — повторю сторожем", echo=True)
+    mark_clear(dimmed, blanked, os.path.join(runtime, "stb-tv-slept"))
     return ok
+
 
 def splash_present():
     """Погашен ли экран по нашей воле (гашением выхода или панели)."""
@@ -184,7 +202,9 @@ def cmd_screensaver(argv):
     приложениях: играет кино или эфир — картинка живая, гасить нечего.
     """
     if argv and argv[0] == "close":
-        return close_splash_now()
+        # Код выхода, а не True/False: bool True стал бы кодом 1, и пульт
+        # считал бы успешное снятие неудачей.
+        return 0 if close_splash_now() else 1
     import fcntl
 
     minutes = int(stbconf.get("SCREENSAVER_MINUTES", "10") or 10)
@@ -319,6 +339,10 @@ def cmd_screensaver(argv):
 
         idle = idle_ms_capped(runtime)
         quiet = quiet_ms(time.monotonic(), alive_at, blind_since)
+        if watching_now():
+            # Фильм идёт — тишины нет, что бы ни показывал кадр.
+            alive_at = time.monotonic()
+            quiet = 0
 
         if blanked is None:
             if idle >= limit_ms and quiet >= limit_ms:
