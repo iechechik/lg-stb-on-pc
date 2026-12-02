@@ -165,6 +165,10 @@ async def ensure():
 
 
 # ---------------------------------------------------------------- команды
+STALE_POWER = 20           # без ответа столько — состояние уже не знаем
+CACHED_STALE = 10          # старше — ответ по кэшу устарел
+OFF_LATCH = 15            # столько не верим «Active» после своей команды off
+WAKING = "/run/stb/waking"   # отметка идущего пробуждения
 PERIODIC_QUERY = 5        # запрос звука в периодическом обновлении
 PERIODIC_LOCK_WAIT = 2    # сколько ждём очереди, прежде чем пропустить тик
 # Бюджеты короче клиентских (8 с в lib/stbtv.py): демон должен успеть сказать
@@ -205,8 +209,15 @@ async def cmd_state(client):
     now = time.time()
     fresh = False
     if isinstance(power, dict) and power.get("state"):
-        STATE["power"] = power["state"]
+        answer = power["state"]
+        if (answer == "Active" and now - float(STATE.get("off_at") or 0) < OFF_LATCH
+                and not os.path.exists(WAKING)):
+            # Мы только что погасили телевизор: он гасит панель не мгновенно.
+            answer = "Screen Off"
+        STATE["power"] = answer
         STATE["power_updated"] = now
+        if answer == "Active":
+            STATE["off_at"] = 0      # телевизор ответил — он точно включён
         fresh = True
     if isinstance(sound, str) and sound:
         STATE["sound"] = sound
@@ -325,9 +336,15 @@ async def dispatch(client, cmd, req):
             want_on = str(req.get("state", "")).lower() in ("on", "active")
         if want_on:
             return {"ok": False, "msg": "включение — через WoL, не по SSAP"}
-        await client.power_off()
-        STATE["power"] = "Screen Off"
-        touch()
+        try:
+            await client.power_off()
+        finally:
+            # Уходя в ожидание, телевизор часто рвёт соединение и не успевает
+            # подтвердить команду. Гасим его мы — значит он погашен, и пульту
+            # об этом надо знать. Если ответит Active, опрос поправит.
+            STATE["power"] = "Screen Off"
+            STATE["off_at"] = time.time()
+            touch()
         return {"ok": True}
     if cmd == "move":
         await client.move(int(req.get("dx", 0)), int(req.get("dy", 0)))
@@ -384,6 +401,22 @@ async def handle(req):
     сдавался и повторял нажатие, пока демон ещё работал.
     """
     cmd = (req or {}).get("cmd", "")
+    if cmd == "state" and req.get("cached"):
+        # Сторож ввода спрашивает на каждое событие. Когда телевизор гасят или
+        # будят, очередь занята, и живой вопрос «state» не успевал — пустой
+        # ответ открывал ввод в самый неподходящий момент (02.12.2026).
+        now = time.time()
+        ages = {}
+        for field in ("power", "sound", "app"):
+            stamp = STATE.get(field + "_updated")
+            ages[field] = None if not stamp else round(max(0.0, now - float(stamp)), 1)
+        state = dict(STATE)
+        if ages["power"] is None or ages["power"] > STALE_POWER or not await port_open():
+            # Свежего ответа нет. Если гасили мы — знаем, что спит; иначе честно
+            # говорим «не знаю», иначе кнопка питания не сможет его разбудить.
+            state["power"] = "Screen Off" if STATE.get("off_at") else None
+        return {"ok": True, "state": state, "ages": ages,
+                "stale": ages["power"] is None or ages["power"] > CACHED_STALE}
     budget = LONG_COMMANDS.get(cmd, COMMAND_TIMEOUT)
     deadline = time.monotonic() + budget
 
@@ -401,6 +434,10 @@ async def handle(req):
             # Спящий телевизор отбивается мгновенно, а не через три секунды.
             if not await port_open():
                 log("команда %s: телевизора нет в сети — отвечаю сразу" % cmd)
+                if cmd == "state":
+                    # Своё знание отдаём и без связи: телевизор в ожидании молчит,
+                    # но выключили его мы, и это записано в STATE.
+                    return {"ok": True, "state": dict(STATE), "stale": True}
                 return {"ok": False, "msg": "телевизор спит"}
         try:
             client = await asyncio.wait_for(ensure(), timeout=left())

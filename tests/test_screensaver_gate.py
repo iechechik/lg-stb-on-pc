@@ -64,3 +64,15 @@ def test_not_watching_on_pause_only(monkeypatch):
 def test_not_watching_without_session(monkeypatch):
     fake4k(monkeypatch, player=False, playing=(0, False, 0, 0))
     assert stbscreensaver.watching_now() is False
+
+
+def test_paused_window_is_not_watching(monkeypatch):
+    # окно плеера открыто, но фильм на паузе — экран должен гаснуть по таймеру
+    fake4k(monkeypatch, player=True, playing=(2160, True, 23.98, 3840))
+    assert stbscreensaver.watching_now() is False
+
+
+def test_window_kept_whole_when_server_silent(monkeypatch):
+    # сессии не видно (сервер молчит) — не гасим, если окно плеера активно
+    fake4k(monkeypatch, player=True, playing=(0, False, 0, 0))
+    assert stbscreensaver.watching_now() is True

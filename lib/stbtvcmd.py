@@ -266,6 +266,7 @@ def cmd_tv_wake(argv):
     прерванное пробуждение навсегда блокирует кнопку питания с пульта.
     """
     limit = int(argv[0]) if argv and argv[0].isdigit() else 45
+    grace = int(stbconf.get("TV_WAKE_GRACE", "8") or 8)
     try:
         if tv_alive() and awake():
             say("wake: уже включён")
@@ -306,6 +307,11 @@ def cmd_tv_wake(argv):
         say("wake: не дождались")
         return 1
     finally:
+        # Панель зажигается позже, чем телевизор отвечает по сети: держим
+        # отметку ещё grace секунд, иначе ввод уходит в приставку при тёмном
+        # экране (02.12.2026 указатель уезжал после включения).
+        if grace > 0:
+            time.sleep(grace)
         mark_clear("/run/stb/waking")
 
 
@@ -456,6 +462,19 @@ def power_on(power):
     отметку «уже погашен» и оставляет панель светиться до утра.
     """
     return (power or "").strip() in POWER_ON_STATES
+
+
+def tv_state_cached(timeout=1):
+    """Состояние из кэша демона — без очереди и без вопроса телевизору.
+
+    Нужно сторожу ввода: он спрашивает на каждое событие, а очередь занята
+    ровно тогда, когда телевизор гасят или будят.
+    """
+    try:
+        answer = daemon().ask({"cmd": "state", "cached": True}, timeout=timeout)
+        return (answer.get("state") or {}) if isinstance(answer, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def tv_state(timeout=3):

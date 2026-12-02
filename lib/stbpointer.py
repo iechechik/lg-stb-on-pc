@@ -75,7 +75,7 @@ class Pointer:
             await self.apply_motion()
 
     async def click(self):
-        # Сначала доводим указатель до последнего положения: иначе нажатие
+        # Сначала доводим указатель до последнего положения: иначе клик
         # уходит по старому месту.
         await self.apply_motion()
         if self.mode() == "tv":
@@ -87,39 +87,34 @@ class Pointer:
                 except Exception as exc:  # noqa: BLE001
                     self.log(f"  ошибка клика в ТВ: {exc}")
                     self.client = None
-        else:
-            now = time.monotonic()
-            if self.on_grid() and now - self.last_click <= self.click_gap:
-                self.last_click = 0.0
-                self.log("  клик → приставка (двойной склеен в один)")
-                return
-            self.last_click = now
-            # Два полноэкранных окна (сетка и приложение) стоят друг на друге.
-            # Клик уходит в верхнее, а оно может быть не тем, с которым человек
-            # работает: нажатие в фильме открывало плитку сетки. Поднимаем
-            # активное окно перед нажатием.
+            return
+
+        now = time.monotonic()
+        if self.on_grid() and now - self.last_click <= self.click_gap:
+            self.last_click = 0.0
+            self.log("  клик → приставка (двойной склеен в один)")
+            return
+        self.last_click = now
+
+        # Два полноэкранных окна стоят друг на друге: поднимаем то, с которым
+        # работаем, иначе клик достаётся нижнему.
+        where = ""
+        if self.x11 is not None:
             try:
-                act = await self.run(["xdotool", "getactivewindow"], timeout=3)
-                act = str(act).strip().split()[-1]
-                if act:
-                    await self.run(["xdotool", "windowraise", act], timeout=3)
+                self.x11.raise_active()
             except Exception:  # noqa: BLE001
                 pass
-            where = ""
             try:
-                out = await self.run(["xdotool", "getmouselocation", "--shell"], timeout=3)
-                xy = dict(part.split("=", 1) for part in str(out).split() if "=" in part)
-                wid = xy.get("WINDOW", "")
-                name = await self.run(["xdotool", "getwindowname", wid], timeout=3)
-                where = " в (%s,%s) окно «%s»" % (
-                    xy.get("X", "?"), xy.get("Y", "?"), str(name).strip()[:40])
+                x, y, wid, name = self.x11.where()
+                where = " в (%d,%d) окно «%s» (0x%x)" % (x, y, str(name)[:40], wid)
             except Exception:  # noqa: BLE001
                 where = ""
-            if self.x11 is not None:
-                self.x11.click(1)
-            else:
-                await self.run(["xdotool", "click", "1"], timeout=5)
-            self.log("  клик → приставка" + where)
+
+        if self.x11 is not None:
+            self.x11.click(1)
+        else:
+            await self.run(["xdotool", "click", "1"], timeout=5)
+        self.log("  клик → приставка" + where)
 
     async def scroll(self, dy):
         if self.mode() == "tv":

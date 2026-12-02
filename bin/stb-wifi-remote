@@ -289,7 +289,8 @@ async def do_action(name):
 # --------------------------------------------------------------- указатель
 TV_DAEMON = TvDaemon()
 from stbx11 import open_pointer  # noqa: E402
-import stbgesture  # noqa: E402
+import stbgesture
+import stbtvgate  # noqa: E402
 from stbws import forget_ws_reader, ws_accept, ws_frame, read_ws_message  # noqa: E402
 from stbtext import TextBuffer  # noqa: E402
 from stbpointer import Pointer  # noqa: E402
@@ -541,6 +542,22 @@ async def handle(reader, writer):
         # которым человек будит экран, ещё и что-то нажимает. Ровно как у
         # телевизора. В режиме ТВ наши кнопки уходят в ТВ, и без этого
         # перехвата простой нашего X даже не изменился бы.
+        # Телевизор выключен — экран погашен, человек не видит, что делает.
+        # Такие нажатия раньше уходили в приставку: при включении ТВ указатель
+        # оказывался не там, а фильм уже стоял на паузе. Кнопку питания
+        # пропускаем всегда: ею телевизор и включают.
+        _name = ""
+        if text.startswith("type:button"):
+            for _line in text.splitlines():
+                if _line.startswith("name:"):
+                    _name = _line.split(":", 1)[1].strip().upper()
+        if _name != "POWER" and await asyncio.to_thread(stbtvgate.tv_off):
+            _lost = stbtvgate.note_drop()
+            if _lost:
+                w("    ввод не передаю: ТВ %s (событий: %d)"
+                  % (stbtvgate.reason(), _lost))
+            continue
+
         if screensaver_present():
             # Жест съедаем только если заставка действительно снялась. Иначе
             # передаём кнопку дальше: пусть человек получит хоть какое-то
@@ -667,11 +684,13 @@ async def handle(reader, writer):
             await writer.drain()
         elif "system/turnOff" in uri:
             w("ПИТАНИЕ: приложение просит выключить — выключаю телевизор")
+            stbtvgate.reset()
             await arun(["/opt/stb/bin/stb", "key", "power"])
             writer.write(ws_frame(ssap_reply(mid, {"returnValue": True})))
             await writer.drain()
         elif "system/turnOn" in uri or "tv.power/turnOn" in uri:
             w("ПИТАНИЕ: приложение просит включить — включаю телевизор")
+            stbtvgate.reset()
             await arun(["/opt/stb/bin/stb", "key", "power"])
             writer.write(ws_frame(ssap_reply(mid, {"returnValue": True})))
             await writer.drain()

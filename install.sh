@@ -30,7 +30,7 @@ if [ "${1:-}" = "--check" ]; then
     problems=0
     need="bin/stb bin/stb-watch bin/stb-wifi-remote bin/stb-tv-link \
 lib/stbcommon.py lib/stbtvcmd.py lib/stbdesktop.py lib/stbactions.py lib/stbtv.py lib/stbgesture.py lib/stbtvlast.py lib/stbx11.py lib/stbconf.py lib/stbconf.sh lib/stbdiff.py lib/stbsvc.py lib/stbtabs.py lib/stbmarionette.py lib/stb4k.py lib/stbscreensaver.py \
-lib/stbkeys.py lib/stbpointer.py lib/stbtext.py lib/stbws.py lib/tv_setting.py \
+lib/stbkeys.py lib/stbtvgate.py lib/stbpointer.py lib/stbtext.py lib/stbws.py lib/tv_setting.py \
 web/index.html web/stb-web.py config/stb.conf config/tiles.json \
 README.md tests/run_tests.sh tests/test_docs.py \
 system/etc/systemd/system/stb.target \
