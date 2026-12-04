@@ -369,6 +369,10 @@ def cmd_tv_shutdown(argv):
             pass
         say("shutdown: просили оставить телевизор включённым")
         return 0
+    # Телевизор мог просто не успеть ответить: даём ему пару попыток,
+    # иначе он останется включённым и поднимет приставку обратно.
+    if not tv_alive():
+        time.sleep(2)
     if not tv_alive():
         say("shutdown: телевизор уже не в сети")
         return 0
@@ -377,6 +381,11 @@ def cmd_tv_shutdown(argv):
     # телевизор поднимает приставку обратно через WoL, и выходит перезапуск.
     if power_off_tv():
         say("shutdown: телевизор погашен и подтвердил ожидание")
+        # Ждём, пока его порт успокоится: иначе приставка встаёт обратно.
+        pause = int(stbconf.get("STB_TV_OFF_PAUSE", "15") or 15)
+        if pause > 0:
+            say("shutdown: жду %d с и выключаюсь" % pause)
+            time.sleep(pause)
     else:
         say("shutdown: телевизор не подтвердил выключение")
     return 0
